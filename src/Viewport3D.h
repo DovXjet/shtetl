@@ -258,9 +258,17 @@ class Viewport3D : public QWidget
     // The transparent parts, packed like m_Compact; null when there are none.
     vsg::ref_ptr<vsg::uivec3Array> m_GhostVertices;
     vsg::ref_ptr<vsg::uintArray> m_GhostColors;
+    // The see-through triangles of the opaque parts (a glTF BLEND material, the
+    // opacity in the top byte of the color), blended in a pass of their own.
+    vsg::ref_ptr<vsg::uivec3Array> m_GlassVertices;
+    vsg::ref_ptr<vsg::uintArray> m_GlassColors;
+    bool m_HasGlass = false; // the mesh has triangles with an opacity
     bool m_RandomPartColors = false;
     unsigned m_ColorSeed = 0;
     vsg::ref_ptr<vsg::Node> makeGhostNode() const;
+    vsg::ref_ptr<vsg::Node> makeGlassNode() const;
+    // Splits the whole mesh into m_Compact (solid), the ghosts and the glass, by the states.
+    void updatePartData();
     // The colors that are shown for the whole mesh: the file's, or one per part.
     vsg::ref_ptr<vsg::uintArray> fullColors() const;
     // Makes m_Compact (the opaque parts) and the ghosts from the whole mesh, the states and the colors.

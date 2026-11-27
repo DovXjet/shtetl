@@ -336,9 +336,22 @@ void Viewport3D::setModel(LoadedModel loaded)
   m_PartStates.assign(m_Parts.size(), PartState::Opaque);
   m_GhostVertices = nullptr;
   m_GhostColors = nullptr;
+  const auto oldGlassVertices = m_GlassVertices;
+  const auto oldGlassColors = m_GlassColors;
+  const bool oldHasGlass = m_HasGlass;
+  m_GlassVertices = nullptr;
+  m_GlassColors = nullptr;
+  m_HasGlass = false;
+  if (m_Compact.colors)
+    m_HasGlass = std::any_of(m_Compact.colors->begin(), m_Compact.colors->end(), [](uint32_t c) { return (c >> 24) != 0 && (c >> 24) != 0xFF; });
   if (m_RandomPartColors && !m_Parts.empty())
   {
     m_Compact.colors = fullColors();
+    m_Model = makeCompactNode(m_Compact);
+  }
+  if (m_HasGlass)
+  {
+    updatePartData();
     m_Model = makeCompactNode(m_Compact);
   }
   const auto oldEdges = m_Edges;
@@ -365,6 +378,9 @@ void Viewport3D::setModel(LoadedModel loaded)
     m_PartStates = std::move(oldStates);
     m_GhostVertices = oldGhostVertices;
     m_GhostColors = oldGhostColors;
+    m_GlassVertices = oldGlassVertices;
+    m_GlassColors = oldGlassColors;
+    m_HasGlass = oldHasGlass;
     m_Edges = oldEdges;
     collectMaterials();
     updateCompactMaterial(false);
@@ -403,6 +419,9 @@ void Viewport3D::clearModel()
   m_PartStates.clear();
   m_GhostVertices = nullptr;
   m_GhostColors = nullptr;
+  m_GlassVertices = nullptr;
+  m_GlassColors = nullptr;
+  m_HasGlass = false;
   m_FullVertices = nullptr;
   m_FullColors = nullptr;
   m_PbrMaterials.clear();
@@ -463,59 +482,21 @@ vsg::ref_ptr<vsg::Node> Viewport3D::makeGhostNode() const
   return makeCompactNode(ghost);
 }
 
+vsg::ref_ptr<vsg::Node> Viewport3D::makeGlassNode() const
+{
+  if (!m_GlassVertices || !m_Compact) return {};
+  CompactSource glass = m_Compact;
+  glass.vertices = m_GlassVertices;
+  glass.colors = m_GlassColors;
+  glass.pbr = false; // the Phong shaders have the alpha
+  glass.blend = true;
+  return makeCompactNode(glass);
+}
+
 void Viewport3D::applyParts()
 {
-  if (!m_Compact || !m_Model || !m_FullVertices || m_Parts.empty() || m_PartStates.size() != m_Parts.size()) return;
-  const auto source = fullColors();
-  const size_t total = m_FullVertices->size() / 3;
-
-  // The packed vertices (and colors) of the leaves that are in `wanted`, one
-  // after the other; empty when there are none.
-  auto gather = [&](PartState wanted, vsg::ref_ptr<vsg::uivec3Array>& vertices, vsg::ref_ptr<vsg::uintArray>& colors) {
-    size_t triangles = 0;
-    for (size_t i = 0; i < m_Parts.size(); ++i)
-      if (m_Parts[i].leaf && m_PartStates[i] == wanted) triangles += m_Parts[i].endTriangle - m_Parts[i].firstTriangle;
-    vertices = nullptr;
-    colors = nullptr;
-    if (triangles == 0) return triangles;
-    if (triangles == total)
-    {
-      vertices = m_FullVertices;
-      colors = source;
-      return triangles;
-    }
-    vertices = vsg::uivec3Array::create(static_cast<uint32_t>(triangles * 3));
-    if (source) colors = vsg::uintArray::create(static_cast<uint32_t>(triangles * 3));
-    size_t at = 0;
-    for (size_t i = 0; i < m_Parts.size(); ++i)
-    {
-      if (!m_Parts[i].leaf || m_PartStates[i] != wanted) continue;
-      const size_t count = (m_Parts[i].endTriangle - m_Parts[i].firstTriangle) * 3;
-      const size_t from = size_t(m_Parts[i].firstTriangle) * 3;
-      std::copy_n(m_FullVertices->data() + from, count, vertices->data() + at);
-      if (colors) std::copy_n(source->data() + from, count, colors->data() + at);
-      at += count;
-    }
-    return triangles;
-  };
-
-  vsg::ref_ptr<vsg::uivec3Array> vertices;
-  vsg::ref_ptr<vsg::uintArray> colors;
-  if (gather(PartState::Opaque, vertices, colors) == 0)
-  {
-    // Nothing to draw, but a buffer can't be empty: one triangle with no area.
-    vertices = vsg::uivec3Array::create(3);
-    for (uint32_t v = 0; v < 3; ++v) vertices->set(v, vsg::uivec3(0, 0, 0));
-    if (source)
-    {
-      colors = vsg::uintArray::create(3);
-      for (uint32_t v = 0; v < 3; ++v) colors->set(v, 0u);
-    }
-  }
-  gather(PartState::Transparent, m_GhostVertices, m_GhostColors);
-
-  m_Compact.vertices = vertices;
-  m_Compact.colors = colors;
+  if (!m_Compact || !m_Model || !m_FullVertices || (m_Parts.empty() && !m_HasGlass) || m_PartStates.size() != m_Parts.size()) return;
+  updatePartData();
   m_Model = makeCompactNode(m_Compact);
   m_Edges = {};
   try
@@ -528,6 +509,95 @@ void Viewport3D::applyParts()
     spdlog::error("Showing the parts failed: {} (VkResult {})", e.message, e.result);
   }
   resetEdges();
+}
+
+void Viewport3D::updatePartData()
+{
+  const auto source = fullColors();
+  const size_t total = m_FullVertices->size() / 3;
+
+  // Which triangles are taken from the leaves in a state: all, the solid ones
+  // or the see-through ones (those with an opacity in their color).
+  enum class Kind { All, Solid, Glass };
+  auto isGlass = [&source](size_t triangle) {
+    const uint32_t a = source->data()[triangle * 3] >> 24;
+    return a != 0 && a != 0xFF;
+  };
+  // Without a hierarchy the whole mesh is one opaque part.
+  auto forRanges = [&](PartState wanted, auto&& fn) {
+    if (m_Parts.empty())
+    {
+      if (wanted == PartState::Opaque) fn(size_t(0), total);
+      return;
+    }
+    for (size_t i = 0; i < m_Parts.size(); ++i)
+      if (m_Parts[i].leaf && m_PartStates[i] == wanted) fn(size_t(m_Parts[i].firstTriangle), size_t(m_Parts[i].endTriangle));
+  };
+
+  // The packed vertices (and colors) of the triangles of the leaves that are in
+  // `wanted`, one after the other; empty when there are none.
+  auto gather = [&](PartState wanted, Kind kind, vsg::ref_ptr<vsg::uivec3Array>& vertices, vsg::ref_ptr<vsg::uintArray>& colors) {
+    if (!source) kind = kind == Kind::Glass ? Kind::Glass : Kind::All; // no colors, no glass
+    auto taken = [&](size_t t) { return kind == Kind::All || (isGlass(t) == (kind == Kind::Glass)); };
+    size_t triangles = 0;
+    forRanges(wanted, [&](size_t from, size_t to) {
+      for (size_t t = from; t < to; ++t)
+        if (!source ? kind != Kind::Glass : taken(t)) ++triangles;
+    });
+    vertices = nullptr;
+    colors = nullptr;
+    if (triangles == 0) return triangles;
+    if (triangles == total)
+    {
+      vertices = m_FullVertices;
+      colors = source;
+      return triangles;
+    }
+    vertices = vsg::uivec3Array::create(static_cast<uint32_t>(triangles * 3));
+    if (source) colors = vsg::uintArray::create(static_cast<uint32_t>(triangles * 3));
+    size_t at = 0;
+    forRanges(wanted, [&](size_t from, size_t to) {
+      for (size_t t = from; t < to;)
+      {
+        if (source && !taken(t))
+        {
+          ++t;
+          continue;
+        }
+        size_t end = t + 1; // a run of taken triangles at once
+        while (end < to && (!source || taken(end))) ++end;
+        std::copy_n(m_FullVertices->data() + t * 3, (end - t) * 3, vertices->data() + at);
+        if (colors) std::copy_n(source->data() + t * 3, (end - t) * 3, colors->data() + at);
+        at += (end - t) * 3;
+        t = end;
+      }
+    });
+    return triangles;
+  };
+
+  vsg::ref_ptr<vsg::uivec3Array> vertices;
+  vsg::ref_ptr<vsg::uintArray> colors;
+  if (gather(PartState::Opaque, Kind::Solid, vertices, colors) == 0)
+  {
+    // Nothing to draw, but a buffer can't be empty: one triangle with no area.
+    vertices = vsg::uivec3Array::create(3);
+    for (uint32_t v = 0; v < 3; ++v) vertices->set(v, vsg::uivec3(0, 0, 0));
+    if (source)
+    {
+      colors = vsg::uintArray::create(3);
+      for (uint32_t v = 0; v < 3; ++v) colors->set(v, 0u);
+    }
+  }
+  gather(PartState::Transparent, Kind::All, m_GhostVertices, m_GhostColors);
+  if (source) gather(PartState::Opaque, Kind::Glass, m_GlassVertices, m_GlassColors);
+  else
+  {
+    m_GlassVertices = nullptr;
+    m_GlassColors = nullptr;
+  }
+
+  m_Compact.vertices = vertices;
+  m_Compact.colors = colors;
 }
 
 void Viewport3D::rebuildSceneGraph()
@@ -570,7 +640,10 @@ void Viewport3D::buildSceneGraph()
       root->addChild(makeEdgesNode(m_Edges, m_EdgeMode == EdgeMode::Sharp, m_Compact, m_EdgeStyle, false, wireframeActive()));
     // After the solid parts and the edges: it blends with what is behind it.
     if (!wireframeActive())
+    {
+      if (auto glass = makeGlassNode()) root->addChild(glass);
       if (auto ghosts = makeGhostNode()) root->addChild(ghosts);
+    }
 
     if (m_ModelBounds.valid())
     {

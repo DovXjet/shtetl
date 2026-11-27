@@ -1,5 +1,7 @@
 #include "CompactMesh.h"
 
+#include "GlbReader.h"
+
 #include "ModelFormats.h"
 #include "QtPathUtils.h"
 #include "ShaderResources.h"
@@ -348,25 +350,37 @@ LoadedModel loadStl(const QString& path, const std::atomic<bool>* cancel, const 
   }, cancel, diffuse, progress);
 }
 
+namespace
+{
+  // Packs triangles that may have a color each (as CompactSource::colors): when
+  // they all have the same, it is the model's color and no per-vertex data.
+  template <class GetTriangle>
+  LoadedModel packColored(size_t faces, GetTriangle getTriangle, const std::vector<uint32_t>& triangleColors, const std::atomic<bool>* cancel,
+                          const vsg::vec4& diffuse, const LoadProgress& progress)
+  {
+    vsg::vec4 color = diffuse;
+    bool perTriangle = !triangleColors.empty();
+    // (a see-through color, with an opacity below 255, stays per triangle)
+    if (perTriangle && (triangleColors.front() >> 24) == 0xFF && std::all_of(triangleColors.begin(), triangleColors.end(), [&triangleColors](uint32_t c) { return c == triangleColors.front(); }))
+    {
+      const uint32_t c = triangleColors.front();
+      auto linear = [](uint32_t byte) {
+        const float f = float(byte) / 255.0f;
+        return f <= 0.04045f ? f / 12.92f : std::pow((f + 0.055f) / 1.055f, 2.4f);
+      };
+      color = vsg::vec4(linear(c & 0xFF), linear((c >> 8) & 0xFF), linear((c >> 16) & 0xFF), diffuse.a);
+      perTriangle = false;
+    }
+    return pack(faces, getTriangle, cancel, color, progress, perTriangle ? &triangleColors : nullptr);
+  }
+} // namespace
+
 LoadedModel load3MF(const QString& path, const std::atomic<bool>* cancel, const vsg::vec4& diffuse, const LoadProgress& progress)
 {
   const IndexedMesh mesh = read3MF(path, cancel);
-  // One color for the whole file: it is the model's color, no per-vertex data.
-  vsg::vec4 color = diffuse;
-  bool perTriangle = !mesh.triangleColors.empty();
-  if (perTriangle && std::all_of(mesh.triangleColors.begin(), mesh.triangleColors.end(), [&mesh](uint32_t c) { return c == mesh.triangleColors.front(); }))
-  {
-    const uint32_t c = mesh.triangleColors.front();
-    auto linear = [](uint32_t byte) {
-      const float f = float(byte) / 255.0f;
-      return f <= 0.04045f ? f / 12.92f : std::pow((f + 0.055f) / 1.055f, 2.4f);
-    };
-    color = vsg::vec4(linear(c & 0xFF), linear((c >> 8) & 0xFF), linear((c >> 16) & 0xFF), diffuse.a);
-    perTriangle = false;
-  }
-  LoadedModel model = pack(mesh.triangles.size(), [&mesh](size_t i, vsg::vec3* p) {
+  LoadedModel model = packColored(mesh.triangles.size(), [&mesh](size_t i, vsg::vec3* p) {
     for (int v = 0; v < 3; ++v) p[v] = mesh.vertices[mesh.triangles[i][v]];
-  }, cancel, color, progress, perTriangle ? &mesh.triangleColors : nullptr);
+  }, mesh.triangleColors, cancel, diffuse, progress);
   model.parts = mesh.parts;
   return model;
 }
@@ -509,6 +523,17 @@ LoadedModel loadModel(const QString& path, vsg::ref_ptr<vsg::Options> options, c
 #ifdef SHTETL_HAS_CAD
   if (isCadExtension(ext)) return loadCad(path, cancel, diffuse, progress);
 #endif
+
+  if (ext == "glb")
+  {
+    if (auto scene = readGlbScene(path, cancel))
+    {
+      const GlbScene& glb = *scene;
+      LoadedModel model = packColored(glb.triangleCount(), [&glb](size_t i, vsg::vec3* p) { glb.triangle(i, p); }, glb.triangleColors(), cancel, diffuse, progress);
+      model.parts = glb.parts();
+      return model;
+    }
+  }
 
   spdlog::info("loadModel: reading {}", path.toStdString());
   spdlog::default_logger()->flush(); // the log must survive a crash

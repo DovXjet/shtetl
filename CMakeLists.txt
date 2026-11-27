@@ -71,6 +71,7 @@ add_executable(shtetl
   src/EdgeMesh.cpp
   src/AmbientOcclusion.cpp
   src/Mesh3mf.cpp
+  src/GlbReader.cpp
   src/ThumbnailRenderer.cpp
   src/ThumbnailService.cpp
   src/ThumbnailBrowser.cpp
@@ -142,6 +143,7 @@ add_executable(thumbtool EXCLUDE_FROM_ALL
   src/AmbientOcclusion.cpp
   src/CompactMesh.cpp
   src/Mesh3mf.cpp
+  src/GlbReader.cpp
   src/ModelFormats.cpp
 )
 target_include_directories(thumbtool PRIVATE src)

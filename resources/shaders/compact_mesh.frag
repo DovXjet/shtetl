@@ -28,6 +28,15 @@ vec3 fileColor(uint packed, vec3 fallback)
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
 }
 
+// The opacity a triangle's file gave it (the top byte of the color: 0 and 255
+// are opaque, 1..254 the opacity of a see-through triangle), which the
+// viewport draws in a pass of its own, blended.
+float fileAlpha(uint packed)
+{
+    uint a = packed >> 24;
+    return (a == 0u || a == 255u) ? 1.0 : float(a) / 255.0;
+}
+
 layout(location = 0) out vec4 outColor;
 
 const float lightStrength1 = 0.25;
@@ -60,5 +69,5 @@ void main()
     outColor = vec4(ambient
                     + base * Kd * 0.7
                     + material.specularColor.xyz * Ks * 0.02,
-                    material.diffuseColor.w);
+                    material.diffuseColor.w * fileAlpha(vcolor));
 }
