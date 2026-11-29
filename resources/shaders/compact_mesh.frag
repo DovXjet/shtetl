@@ -49,6 +49,13 @@ void main()
     vec3 N = normalize(normal);
     if (!gl_FrontFacing) N = -N;
 
+    // See-through surfaces are more opaque where they turn away from the viewer
+    // (a Fresnel term, as in "X-ray" shading): the silhouette and the creases
+    // show the shape, and the middle of a face lets the parts behind it through.
+    float alpha = material.diffuseColor.w * fileAlpha(vcolor);
+    float facing = abs(dot(N, -normalize(pos)));
+    alpha = alpha + (1.0 - alpha) * pow(1.0 - facing, 3.0);
+
     // First light
     vec3 L = normalize(lightPos - pos);
     vec3 R = reflect(-L, N);
@@ -69,5 +76,5 @@ void main()
     outColor = vec4(ambient
                     + base * Kd * 0.7
                     + material.specularColor.xyz * Ks * 0.02,
-                    material.diffuseColor.w * fileAlpha(vcolor));
+                    alpha);
 }
