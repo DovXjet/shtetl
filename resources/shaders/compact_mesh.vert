@@ -34,6 +34,10 @@ vec3 decodeOctNormal(uint lowX, uint lowY, uint highX, uint highY)
     return normalize(n);
 }
 
+// The depth-only pass of the see-through parts must give the depths that their
+// blended pass tests for equality.
+invariant gl_Position;
+
 void main()
 {
     // Word 0: [NormLowX (8) | PosX (24)]   Word 1: [NormLowY (8) | PosY (24)]

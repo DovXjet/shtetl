@@ -470,6 +470,22 @@ void Viewport3D::setRandomPartColors(bool enabled, unsigned seed)
   applyParts();
 }
 
+// A see-through mesh with only its nearest surface blended: stacked layers of
+// overlapping coins would add up to an almost opaque pile, and the blending
+// order would show from one side but not from the other. The depths of the
+// mesh are written first (no color), then it is blended where it is that near.
+static vsg::ref_ptr<vsg::Node> makeNearestBlendNode(CompactSource source)
+{
+  source.pbr = false; // the Phong shaders have the alpha
+  auto group = vsg::Group::create();
+  CompactSource depth = source;
+  depth.depthOnly = true;
+  group->addChild(makeCompactNode(depth));
+  source.blend = true;
+  group->addChild(makeCompactNode(source));
+  return group;
+}
+
 vsg::ref_ptr<vsg::Node> Viewport3D::makeGhostNode() const
 {
   if (!m_GhostVertices || !m_Compact) return {};
@@ -477,9 +493,7 @@ vsg::ref_ptr<vsg::Node> Viewport3D::makeGhostNode() const
   ghost.vertices = m_GhostVertices;
   ghost.colors = m_GhostColors;
   ghost.diffuse.a = 0.25f;
-  ghost.pbr = false; // the Phong shaders have the alpha
-  ghost.blend = true;
-  return makeCompactNode(ghost);
+  return makeNearestBlendNode(ghost);
 }
 
 vsg::ref_ptr<vsg::Node> Viewport3D::makeGlassNode() const
@@ -488,9 +502,7 @@ vsg::ref_ptr<vsg::Node> Viewport3D::makeGlassNode() const
   CompactSource glass = m_Compact;
   glass.vertices = m_GlassVertices;
   glass.colors = m_GlassColors;
-  glass.pbr = false; // the Phong shaders have the alpha
-  glass.blend = true;
-  return makeCompactNode(glass);
+  return makeNearestBlendNode(glass);
 }
 
 void Viewport3D::applyParts()
