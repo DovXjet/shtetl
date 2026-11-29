@@ -740,6 +740,26 @@ void Viewport3D::buildSceneGraph()
     m_OcclusionUpdater->occlusion = m_Occlusion;
     m_Viewer->addEventHandler(m_OcclusionUpdater);
     view3D->addChild(m_Occlusion->compositionView());
+
+    // The composition has no depth and the G-buffer no blending: the see-through
+    // triangles and the ghosts are drawn over it, tested against the solid model
+    // drawn again with depth only.
+    auto glass = makeGlassNode();
+    auto ghosts = makeGhostNode();
+    if (glass || ghosts)
+    {
+      auto overlay = vsg::Group::create();
+      overlay->addChild(m_StudioLights);
+      CompactSource solid = m_Compact;
+      solid.pbr = false;
+      solid.depthOnly = true;
+      overlay->addChild(makeCompactNode(solid));
+      if (glass) overlay->addChild(glass);
+      if (ghosts) overlay->addChild(ghosts);
+      auto overlayView = vsg::View::create(m_Camera);
+      overlayView->addChild(overlay);
+      view3D->addChild(overlayView);
+    }
   }
   else
   {

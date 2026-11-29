@@ -33,6 +33,9 @@ struct CompactSource
     // Alpha blended (diffuse.a is the opacity) and without a depth write, for
     // the see-through parts; not for the G-buffer pass.
     bool blend = false;
+    // Writes depth only, no color: the solid model under blended nodes that are
+    // drawn over a picture that has no depth of its own (the ambient occlusion).
+    bool depthOnly = false;
     explicit operator bool() const { return vertices.valid(); }
 };
 

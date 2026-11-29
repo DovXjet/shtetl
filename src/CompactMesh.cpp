@@ -154,6 +154,14 @@ namespace
       config->pipelineStates.push_back(vsg::ColorBlendState::create(std::vector<VkPipelineColorBlendAttachmentState>{attachment}));
     }
 
+    if (source.depthOnly && !gbuffer)
+    {
+      VkPipelineColorBlendAttachmentState attachment{};
+      attachment.blendEnable = VK_FALSE;
+      attachment.colorWriteMask = 0;
+      config->pipelineStates.push_back(vsg::ColorBlendState::create(std::vector<VkPipelineColorBlendAttachmentState>{attachment}));
+    }
+
     vsg::StateCommands stateCommands;
     config->init();
     config->copyTo(stateCommands);
